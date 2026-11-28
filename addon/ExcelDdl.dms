@@ -1,4 +1,5 @@
 //	テーブル定義書に DDL 出力マクロを追加
+var packageVersion = "";
 function readText(path) {
     var data = new ActiveXObject("ADODB.Stream");
     data.Type = 2;
@@ -218,6 +219,7 @@ function addExcelDdl() {
     if (files.FileExists(dest)) throw "保存先には新しいファイル名を指定してください。";
     var shell = new ActiveXObject("WScript.Shell");
     var base = files.BuildPath(shell.ExpandEnvironmentStrings("%LOCALAPPDATA%"), "A5ExcelDDL");
+    if (packageVersion != "") base = files.BuildPath(files.BuildPath(base, "packages"), packageVersion);
     var tempDir = files.GetSpecialFolder(2);
     var work = files.BuildPath(tempDir.Path, files.GetTempName());
     files.CreateFolder(work);

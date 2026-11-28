@@ -12,6 +12,9 @@ from urllib.parse import quote, unquote
 from xml.dom import minidom
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED
+if __name__ == '__main__' and sys.flags.isolated:
+    # Windows embeddable Python omits the script directory from sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native
 
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"

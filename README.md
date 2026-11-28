@@ -6,17 +6,17 @@ A5 で作成したテーブル定義書（`.xlsx`）から、DDL 出力マクロ
 
 ## インストール
 
-Windows のデスクトップ版 Excel、A5:SQL Mk-2、Python 3.9 以降を使用します。Python の追加パッケージは不要です。
-
-1. このリポジトリを展開します。
-2. 展開先で PowerShell を開き、次のコマンドを実行します。パスは `A5M2.exe` のある、書き込み可能なフォルダーに合わせてください。
-3. A5 を再起動し、接続済みのデータベースを右クリックします。**アドオン → テーブル定義書に DDL 出力マクロを追加** が表示されます。A5 のデータベース用メニューは `scripts\TreeDB` から読み込まれます。[A5 のスクリプト機能](https://a5m2.mmatsubara.com/help/ScriptEditor/)
+Windows で使う A5:SQL Mk-2 を起動し、[install.ps1](install.ps1) を「ダウンロード」フォルダーに保存してください。PowerShell で次の1行を実行します。
 
 ```powershell
-.\install.ps1 -A5Directory 'C:\Tools\A5SQL'
+pwsh -File "$HOME\Downloads\install.ps1"
 ```
 
-Python の場所を指定するときは `-Python 'C:\Tools\Python\python.exe'` を追加します。配布済みの VBA をブックに組み込むので、Excel の「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」の変更は不要です。ブックでのマクロ実行は通常の Excel の設定に従います。
+スクリプト1本にアドオンと VBA が入っています。起動中の A5 を優先して配置先を検出し、場所を特定できないときは `A5M2.exe` の選択画面を開きます。導入完了と表示されたら A5 を再起動し、接続済みのデータベースを右クリックして **アドオン → テーブル定義書に DDL 出力マクロを追加** を選んでください。[A5 のスクリプト機能](https://a5m2.mmatsubara.com/help/ScriptEditor/)
+
+既存の Python 3.9 以降を優先します。見つからないときは Windows の種類（x64・x86・ARM64）に合わせて専用 Python を取得し、公式の SHA-256 を照合して `%LOCALAPPDATA%\A5ExcelDDL` に配置します。オフラインで導入する場合は Python を先に用意してください。マクロの実行には Windows のデスクトップ版 Excel を使用します。[Python 公式の配布ファイルとチェックサム](https://www.python.org/downloads/release/python-31410/)
+
+特定の A5 を選ぶときは `-A5Directory 'C:\Tools\A5SQL'`、Python を指定するときは `-Python 'C:\Tools\Python\python.exe'` を追加します。A5 は `scripts\TreeDB` に書き込める配置を使用してください。新しい版への更新も同じコマンドです。
 
 ## 作成と出力
 
@@ -57,6 +57,12 @@ A5 の直接接続と ODBC・OLE DB 接続に共通のメニューを用意し�
 
 ## 検証
 
+単体インストーラーのテストは一時フォルダーに A5 の配置を模擬し、自動検出、再インストール、破損したファイルの修復、Python のチェックサムが一致しない場合の動作を確認します。Python 3.9 以降がある Windows 環境では次のコマンドで実行できます。
+
+```powershell
+pwsh -File tests/install.ps1 -Python (Get-Command python.exe).Source
+```
+
 PostgreSQL 18.7 では2表を空の DB に復元し、複合主キー、循環外部キー、部分式索引、自動採番、生成列、コメントを含むカタログを比較しました。シートの既定値を変えた後の再出力も確認しています。MySQL 8.4 と MariaDB 11.4 では2表の再作成前後で `SHOW CREATE TABLE` が一致しました。SQLite と Firebird 5 でも出力 SQL を実行しました。SQL Server、Compact Edition、Oracle、Db2、InterBase、Access、汎用 ODBC は代表構文の往復テストです。
 
 上記のマクロ検証はブックから抽出した VBA を互換ランタイムで実行しています。Windows の A5 とデスクトップ版 Excel を組み合わせた実機試験は未実施です。Windows で Excel 自身による往復テストを行う場合は、PostgreSQL の `initdb` と `postgres` を PATH に置いて実行できます。
@@ -66,4 +72,4 @@ py -3 tests/roundtrip.py --render powershell -NoProfile -File tests/render.ps1
 py -3 tests/products.py --render powershell -NoProfile -File tests/render.ps1
 ```
 
-配布用 VBA バイナリを更新する場合は、[ビルドスクリプト](excel/build-project.ps1) に EPPlus 4 系の DLL を `-EpplusDll` で指定します。アンインストールは、A5 配下の `scripts\TreeDB\ExcelDdl.dms` と `%LOCALAPPDATA%\A5ExcelDDL` を削除します。
+配布用 VBA バイナリを更新する場合は、[ビルドスクリプト](excel/build-project.ps1) に EPPlus 4 系の DLL を `-EpplusDll` で指定します。アドオン本体や VBA バイナリを変更したら `python tools/pack_installer.py` で単体インストーラーを更新し、`python tools/pack_installer.py --check` で同梱内容を照合します。アンインストールは、A5 配下の `scripts\TreeDB\ExcelDdl.dms` と `%LOCALAPPDATA%\A5ExcelDDL` を削除します。
