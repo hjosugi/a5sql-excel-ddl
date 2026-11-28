@@ -1,0 +1,245 @@
+//	テーブル定義書に DDL 出力マクロを追加
+function readText(path) {
+    var data = new ActiveXObject("ADODB.Stream");
+    data.Type = 2;
+    data.Charset = "utf-8";
+    data.Open();
+    try {
+        data.LoadFromFile(path);
+        return data.ReadText(-1);
+    } finally {
+        data.Close();
+    }
+}
+
+function arg(value) {
+    return '"' + value + '"';
+}
+
+function runHelper(shell, files, base, mode, source, work, output) {
+    var python = readText(files.BuildPath(base, "python-path.txt")).trim();
+    var command = arg(python) + " " + arg(files.BuildPath(base, "workbook.py")) + " " + mode
+        + " " + arg(source) + " " + arg(work);
+    if (output != "") command = command + " " + arg(output);
+    if (shell.Run(command, 0, true) != 0) {
+        var errorFile = files.BuildPath(work, "error.txt");
+        if (files.FileExists(errorFile)) throw readText(errorFile);
+        throw "Python を起動できません。install.ps1 を再実行してください。";
+    }
+}
+
+function capture(conn, sql, requested, catalog) {
+    var param = new Object();
+    param.name = "a5_tables";
+    param.type = application.ftString;
+    param.isNull = false;
+    param.value = requested;
+    var params = new Array();
+    params.add(param);
+    var rs = conn.executeQuery(sql, params);
+    try {
+        var output = new ActiveXObject("ADODB.Stream");
+        output.Type = 2;
+        output.Charset = "utf-8";
+        output.Open();
+        try {
+            while (rs.eof() == false) {
+                output.WriteText(rs.getFieldValue(0) + "\r\n");
+                rs.next();
+            }
+            output.SaveToFile(catalog, 1);
+        } finally {
+            output.Close();
+        }
+    } finally {
+        rs.close();
+    }
+}
+
+function writeText(path, value) {
+    var stream = new ActiveXObject("ADODB.Stream");
+    stream.Type = 2;
+    stream.Charset = "utf-8";
+    stream.Open();
+    try {
+        stream.WriteText(value);
+        stream.SaveToFile(path, 2);
+    } finally {
+        stream.Close();
+    }
+}
+
+function parameter(params, name, value) {
+    var p = new Object();
+    p.name = name;
+    p.type = application.ftString;
+    p.isNull = false;
+    p.value = value;
+    params.add(p);
+}
+
+function scalar(conn, sql, params, field) {
+    var rs = conn.executeQuery(sql, params);
+    try {
+        if (rs.eof()) throw "元テーブルが見つかりません。";
+        return rs.getFieldValue(field);
+    } finally {
+        rs.close();
+    }
+}
+
+function sqlName(name, quote) {
+    if (name == "") return "";
+    return quote + name.split(quote).join(quote + quote) + quote;
+}
+
+function nativeFiles(conn, files, stem, engine, schema, table, foreignKeys) {
+    var params = new Array();
+    var full, rs, n, kind, src;
+    if (engine == "mysql") {
+        var tick = String.fromCharCode(96);
+        full = sqlName(table, tick);
+        if (schema != "") full = sqlName(schema, tick) + "." + full;
+        src = scalar(conn, "SHOW CREATE TABLE " + full, params, 1);
+        writeText(stem + ".create.sql", src);
+    } else if (engine == "sqlite") {
+        if (schema == "") schema = "main";
+        parameter(params, "tbl", table);
+        rs = conn.executeQuery("SELECT type, sql FROM " + sqlName(schema, '"')
+            + ".sqlite_master WHERE tbl_name = :tbl AND sql IS NOT NULL ORDER BY type, name", params);
+        n = 0;
+        try {
+            while (rs.eof() == false) {
+                kind = rs.getFieldValue(0);
+                src = rs.getFieldValue(1);
+                if (kind == "table") writeText(stem + ".create.sql", src);
+                else if (kind == "index" || kind == "trigger") {
+                    writeText(stem + ".extra." + kind + "." + n + ".sql", src);
+                    n++;
+                }
+                rs.next();
+            }
+        } finally { rs.close(); }
+    } else if (engine == "oracle") {
+        parameter(params, "tbl", table);
+        parameter(params, "owner", schema);
+        src = scalar(conn, "SELECT DBMS_METADATA.GET_DDL('TABLE', :tbl, NVL(:owner, SYS_CONTEXT('USERENV','CURRENT_SCHEMA'))) FROM dual", params, 0);
+        writeText(stem + ".create.sql", src);
+        rs = conn.executeQuery("SELECT DBMS_METADATA.GET_DDL('INDEX', i.index_name, i.owner) FROM all_indexes i"
+            + " WHERE i.table_owner = NVL(:owner, SYS_CONTEXT('USERENV','CURRENT_SCHEMA')) AND i.table_name = :tbl"
+            + " AND i.index_type <> 'LOB' AND NOT EXISTS (SELECT 1 FROM all_constraints c WHERE c.constraint_type IN ('P','U')"
+            + " AND c.index_owner = i.owner AND c.index_name = i.index_name) ORDER BY i.index_name", params);
+        n = 0;
+        try {
+            while (rs.eof() == false) {
+                writeText(stem + ".extra.index." + n + ".sql", rs.getFieldValue(0));
+                n++;
+                rs.next();
+            }
+        } finally { rs.close(); }
+        rs = conn.executeQuery("SELECT column_name, comments FROM all_col_comments WHERE owner = NVL(:owner, SYS_CONTEXT('USERENV','CURRENT_SCHEMA')) AND table_name = :tbl AND comments IS NOT NULL"
+            + " UNION ALL SELECT NULL, comments FROM all_tab_comments WHERE owner = NVL(:owner, SYS_CONTEXT('USERENV','CURRENT_SCHEMA')) AND table_name = :tbl AND comments IS NOT NULL", params);
+        full = sqlName(table, '"');
+        if (schema != "") full = sqlName(schema, '"') + "." + full;
+        try {
+            while (rs.eof() == false) {
+                var target = "TABLE " + full;
+                if (!rs.isNull(0)) target = "COLUMN " + full + "." + sqlName(rs.getFieldValue(0), '"');
+                var literal = rs.getFieldValue(1).split("'").join("''");
+                writeText(stem + ".extra.comment." + n + ".sql", "COMMENT ON " + target + " IS '" + literal + "'");
+                n++;
+                rs.next();
+            }
+        } finally { rs.close(); }
+    } else {
+        full = conn.safedFullTableName(schema, table);
+        src = conn.getSource(full, "TABLE");
+        if (isNull(src) || isUndefined(src) || src.trim() == "") throw "接続ドライバーが TABLE の原本 DDL を返しませんでした。";
+        writeText(stem + ".create.sql", src);
+        var expected = new Strings();
+        var indexes = conn.getTableIndexList(full);
+        for (n = 0; n < indexes.length; n++) {
+            if (!indexes[n].isPrimaryKey && indexes[n].name != "") expected.add(encodeURIComponent(indexes[n].name));
+        }
+        for (n = 0; n < foreignKeys.length; n++) {
+            var fk = foreignKeys[n];
+            if (fk.fkTableName == table && (schema == "" || schema == fk.fkSchemaName) && fk.name != "")
+                expected.add(encodeURIComponent(fk.name));
+        }
+        writeText(stem + ".names.txt", expected.text);
+    }
+}
+
+function captureNative(conn, shell, files, base, work, source, lines) {
+    var engine = lines[0];
+    var i, fields, stem;
+    var foreignKeys = new Array();
+    if (engine == "mysql") {
+        writeText(files.BuildPath(work, "sql-mode.txt"), scalar(conn, "SELECT @@SESSION.sql_mode", new Array(), 0));
+    } else if (engine != "sqlite" && engine != "oracle") {
+        // Some ODBC drivers only expose keys on the A5 definition sheets.
+        try { foreignKeys = conn.getTableFkList(); } catch (e) { foreignKeys = new Array(); }
+    }
+    for (i = 1; i < lines.length; i++) {
+        fields = lines[i].trim().split("\t");
+        stem = files.BuildPath(work, fields[0]);
+        try {
+            nativeFiles(conn, files, stem, engine, decodeURIComponent(fields[1]), decodeURIComponent(fields[2]), foreignKeys);
+        } catch (e) {
+            writeText(stem + ".reason.txt", "" + e);
+        }
+    }
+    runHelper(shell, files, base, "check", source, work, "");
+    var issues = readText(files.BuildPath(work, "issues.txt")).trim();
+    if (issues == "") return;
+    var problems = issues.split("\n");
+    var picker = new Dialog("元テーブルの DDL (*.sql)|*.sql");
+    for (i = 0; i < problems.length; i++) {
+        fields = problems[i].trim().split("\t");
+        alert(decodeURIComponent(fields[1]) + "\r\nこのテーブルの索引・制約を含む原本 DDL（UTF-8）を選択してください。");
+        var path = picker.openFile("このテーブルの原本 DDL", "");
+        if (!path) throw "原本 DDL の選択を取り消しました。";
+        files.CopyFile(path, files.BuildPath(work, fields[0] + ".override.sql"));
+    }
+}
+
+function addExcelDdl() {
+    var conn = application.dbTree.getSelectedDatabaseConnection();
+    if (isUndefined(conn) || isNull(conn)) throw "定義書の出力元データベースを選択してください。";
+    var picker = new Dialog("Excel ブック (*.xlsx)|*.xlsx");
+    var source = picker.openFile("A5 で出力・保存したテーブル定義書", "");
+    if (!source) return;
+    var files = new ActiveXObject("Scripting.FileSystemObject");
+    var saver = new Dialog("マクロ有効ブック (*.xlsm)|*.xlsm");
+    var dest = saver.saveFile("マクロ付きの定義書を新規保存",
+        files.BuildPath(files.GetParentFolderName(source), files.GetBaseName(source) + "-DDL.xlsm"));
+    if (!dest) return;
+    if (files.GetExtensionName(dest) == "") dest = dest + ".xlsm";
+    if (files.FileExists(dest)) throw "保存先には新しいファイル名を指定してください。";
+    var shell = new ActiveXObject("WScript.Shell");
+    var base = files.BuildPath(shell.ExpandEnvironmentStrings("%LOCALAPPDATA%"), "A5ExcelDDL");
+    var tempDir = files.GetSpecialFolder(2);
+    var work = files.BuildPath(tempDir.Path, files.GetTempName());
+    files.CreateFolder(work);
+    try {
+        runHelper(shell, files, base, "list", source, work, "");
+        var manifest = readText(files.BuildPath(work, "manifest.txt")).trim().split("\n");
+        if (manifest[0].trim() == "postgres") {
+            capture(conn, readText(files.BuildPath(base, "postgres.sql")),
+                readText(files.BuildPath(work, "tables.json")), files.BuildPath(work, "catalog.jsonl"));
+        } else {
+            manifest[0] = manifest[0].trim();
+            captureNative(conn, shell, files, base, work, source, manifest);
+        }
+        runHelper(shell, files, base, "attach", source, work, dest);
+    } finally {
+        files.DeleteFolder(work, true);
+    }
+    alert("保存しました。Excel で開き、Alt+F8 から ExportAllDDL を実行してください。\r\n" + dest);
+}
+
+try {
+    addExcelDdl();
+} catch (e) {
+    alert("DDL 出力マクロを追加できませんでした。\r\n" + e);
+}
